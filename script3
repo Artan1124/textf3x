@@ -1,0 +1,429 @@
+-- F3X C00LSOKO High-Speed 3D Text Builder (Server-Side Replication via F3X SyncAPI)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- حذف پنل قبلی در صورت اجرای مجدد
+local oldGui = (gethui and gethui() or CoreGui):FindFirstChild("F3X_TextBuilder_GUI")
+if oldGui then oldGui:Destroy() end
+
+local serverEndpoint = nil
+local spawnedParts = {}
+local selectedColor = Color3.fromRGB(0, 140, 255) -- رنگ پیش‌فرض: آبی
+local selectedColorName = "رنگ: ابی"
+local isBuilding = false
+
+-- جدول ماتریس حروف بزرگ انگلیسی (5x5)
+local FontMap = {
+    A = {"01110","10001","11111","10001","10001"},
+    B = {"11110","10001","11110","10001","11110"},
+    C = {"01111","10000","10000","10000","01111"},
+    D = {"11110","10001","10001","10001","11110"},
+    E = {"11111","10000","11110","10000","11111"},
+    F = {"11111","10000","11110","10000","10000"},
+    G = {"01111","10000","10111","10001","01111"},
+    H = {"10001","10001","11111","10001","10001"},
+    I = {"11111","00100","00100","00100","11111"},
+    J = {"00111","00010","00010","10010","01100"},
+    K = {"10001","10010","11100","10010","10001"},
+    L = {"10000","10000","10000","10000","11111"},
+    M = {"10001","11011","10101","10001","10001"},
+    N = {"10001","11001","10101","10011","10001"},
+    O = {"01110","10001","10001","10001","01110"},
+    P = {"11110","10001","11110","10000","10000"},
+    Q = {"01110","10001","10101","10010","01101"},
+    R = {"11110","10001","11110","10010","10001"},
+    S = {"01111","10000","01110","00001","11110"},
+    T = {"11111","00100","00100","00100","00100"},
+    U = {"10001","10001","10001","10001","01110"},
+    V = {"10001","10001","10001","01010","00100"},
+    W = {"10001","10001","10101","11011","10001"},
+    X = {"10001","01010","00100","01010","10001"},
+    Y = {"10001","01010","00100","00100","00100"},
+    Z = {"11111","00010","00100","01000","11111"},
+    [" "] = {"00000","00000","00000","00000","00000"}
+}
+
+-- پیدا کردن ابزار F3X
+local function getF3XEndpoint()
+    local char = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    local tool = nil
+
+    if char then
+        for _, item in ipairs(char:GetChildren()) do
+            if item:IsA("Tool") and (item:FindFirstChild("SyncAPI") or item.Name:lower():find("building") or item.Name:lower():find("f3x")) then
+                tool = item
+                break
+            end
+        end
+    end
+
+    if not tool and backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if item:IsA("Tool") and (item:FindFirstChild("SyncAPI") or item.Name:lower():find("building") or item.Name:lower():find("f3x")) then
+                tool = item
+                break
+            end
+        end
+    end
+
+    if tool then
+        local syncAPI = tool:FindFirstChild("SyncAPI")
+        if syncAPI then
+            return syncAPI:FindFirstChild("ServerEndpoint")
+        end
+    end
+    return nil
+end
+
+-- پاکسازی سریع پارت‌های قبلی
+local function clearOldText()
+    if serverEndpoint and #spawnedParts > 0 then
+        task.spawn(function()
+            pcall(function()
+                serverEndpoint:InvokeServer("Remove", spawnedParts)
+            end)
+        end)
+    end
+    spawnedParts = {}
+end
+
+-- ساخت رابط کاربری (UI)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "F3X_TextBuilder_GUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = (gethui and gethui()) or CoreGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 280, 0, 225)
+MainFrame.Position = UDim2.new(0.5, -140, 0.28, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Parent = ScreenGui
+
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 12)
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(60, 65, 80)
+MainStroke.Thickness = 2
+MainStroke.Parent = MainFrame
+
+-- عنوان پنل
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, 0, 0, 38)
+TitleLabel.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+TitleLabel.BorderSizePixel = 0
+TitleLabel.Text = "Text f3x C00LSOKO"
+TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 17
+TitleLabel.Parent = MainFrame
+
+Instance.new("UICorner", TitleLabel).CornerRadius = UDim.new(0, 12)
+
+-- خط RGB متحرک
+local RGBLine = Instance.new("Frame")
+RGBLine.Name = "RGBLine"
+RGBLine.Size = UDim2.new(1, -20, 0, 3)
+RGBLine.Position = UDim2.new(0, 10, 0, 40)
+RGBLine.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+RGBLine.BorderSizePixel = 0
+RGBLine.Parent = MainFrame
+
+Instance.new("UICorner", RGBLine).CornerRadius = UDim.new(1, 0)
+
+task.spawn(function()
+    local hue = 0
+    while ScreenGui and ScreenGui.Parent do
+        hue = (hue + 0.01) % 1
+        RGBLine.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
+        task.wait(0.03)
+    end
+end)
+
+-- باکس متن
+local TextInput = Instance.new("TextBox")
+TextInput.Name = "TextInput"
+TextInput.Size = UDim2.new(0, 240, 0, 40)
+TextInput.Position = UDim2.new(0.5, -120, 0, 54)
+TextInput.BackgroundColor3 = Color3.fromRGB(28, 30, 40)
+TextInput.PlaceholderText = "متن مورد نظر را بنویسید(انگلیسی)"
+TextInput.PlaceholderColor3 = Color3.fromRGB(150, 155, 170)
+TextInput.Text = ""
+TextInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+TextInput.Font = Enum.Font.GothamSemibold
+TextInput.TextSize = 13
+TextInput.ClearTextOnFocus = false
+TextInput.Parent = MainFrame
+
+Instance.new("UICorner", TextInput).CornerRadius = UDim.new(0, 8)
+local InputStroke = Instance.new("UIStroke")
+InputStroke.Color = Color3.fromRGB(70, 75, 95)
+InputStroke.Thickness = 1.5
+InputStroke.Parent = TextInput
+
+-- شمارنده کاراکتر
+local CharCounter = Instance.new("TextLabel")
+CharCounter.Size = UDim2.new(0, 60, 0, 14)
+CharCounter.Position = UDim2.new(1, -80, 0, 96)
+CharCounter.BackgroundTransparency = 1
+CharCounter.Text = "0 / 100"
+CharCounter.TextColor3 = Color3.fromRGB(140, 145, 160)
+CharCounter.Font = Enum.Font.Gotham
+CharCounter.TextSize = 11
+CharCounter.TextXAlignment = Enum.TextXAlignment.Right
+CharCounter.Parent = MainFrame
+
+TextInput:GetPropertyChangedSignal("Text"):Connect(function()
+    local raw = TextInput.Text
+    local filtered = raw:gsub("[^A-Za-z ]", "")
+    if #filtered > 100 then
+        filtered = filtered:sub(1, 100)
+    end
+    if TextInput.Text ~= filtered then
+        TextInput.Text = filtered
+    end
+    CharCounter.Text = tostring(#filtered) .. " / 100"
+end)
+
+-- دکمه Start
+local StartBtn = Instance.new("TextButton")
+StartBtn.Name = "StartBtn"
+StartBtn.Size = UDim2.new(0, 240, 0, 40)
+StartBtn.Position = UDim2.new(0.5, -120, 0, 114)
+StartBtn.BackgroundColor3 = Color3.fromRGB(30, 195, 85)
+StartBtn.Text = "strat"
+StartBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+StartBtn.Font = Enum.Font.GothamBold
+StartBtn.TextSize = 15
+StartBtn.Parent = MainFrame
+
+Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0, 8)
+
+-- دکمه انتخاب رنگ
+local ColorDropBtn = Instance.new("TextButton")
+ColorDropBtn.Name = "ColorDropBtn"
+ColorDropBtn.Size = UDim2.new(0, 240, 0, 40)
+ColorDropBtn.Position = UDim2.new(0.5, -120, 0, 164)
+ColorDropBtn.BackgroundColor3 = Color3.fromRGB(32, 35, 46)
+ColorDropBtn.Text = "رنگ: ابی"
+ColorDropBtn.TextColor3 = Color3.fromRGB(0, 140, 255)
+ColorDropBtn.Font = Enum.Font.GothamBold
+ColorDropBtn.TextSize = 14
+ColorDropBtn.Parent = MainFrame
+
+Instance.new("UICorner", ColorDropBtn).CornerRadius = UDim.new(0, 8)
+local ColorStroke = Instance.new("UIStroke")
+ColorStroke.Color = Color3.fromRGB(75, 80, 100)
+ColorStroke.Thickness = 1.5
+ColorStroke.Parent = ColorDropBtn
+
+local DropArrow = Instance.new("TextLabel")
+DropArrow.Size = UDim2.new(0, 30, 1, 0)
+DropArrow.Position = UDim2.new(0, 8, 0, 0)
+DropArrow.BackgroundTransparency = 1
+DropArrow.Text = "v"
+DropArrow.TextColor3 = Color3.fromRGB(0, 255, 140)
+DropArrow.Font = Enum.Font.GothamBold
+DropArrow.TextSize = 15
+DropArrow.Parent = ColorDropBtn
+
+-- منوی کشویی رنگ‌ها
+local ColorListFrame = Instance.new("ScrollingFrame")
+ColorListFrame.Name = "ColorListFrame"
+ColorListFrame.Size = UDim2.new(0, 240, 0, 165)
+ColorListFrame.Position = UDim2.new(0.5, -120, 0, 210)
+ColorListFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 33)
+ColorListFrame.BorderSizePixel = 0
+ColorListFrame.Visible = false
+ColorListFrame.CanvasSize = UDim2.new(0, 0, 0, 185)
+ColorListFrame.ScrollBarThickness = 4
+ColorListFrame.Parent = MainFrame
+
+Instance.new("UICorner", ColorListFrame).CornerRadius = UDim.new(0, 8)
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 4)
+ListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+ListLayout.Parent = ColorListFrame
+
+local ListPadding = Instance.new("UIPadding")
+ListPadding.PaddingTop = UDim.new(0, 5)
+ListPadding.Parent = ColorListFrame
+
+local colors = {
+    { Name = "رنگ: ابی",  Color = Color3.fromRGB(0, 140, 255) },
+    { Name = "رنگ: قرمز", Color = Color3.fromRGB(235, 35, 35) },
+    { Name = "رنگ: زرد",  Color = Color3.fromRGB(255, 220, 0) },
+    { Name = "رنگ: بنفش", Color = Color3.fromRGB(165, 45, 255) },
+    { Name = "رنگ: سبز",  Color = Color3.fromRGB(30, 215, 85) }
+}
+
+for _, cInfo in ipairs(colors) do
+    local cBtn = Instance.new("TextButton")
+    cBtn.Size = UDim2.new(0, 220, 0, 31)
+    cBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+    cBtn.Text = cInfo.Name
+    cBtn.TextColor3 = cInfo.Color
+    cBtn.Font = Enum.Font.GothamBold
+    cBtn.TextSize = 13
+    cBtn.Parent = ColorListFrame
+
+    Instance.new("UICorner", cBtn).CornerRadius = UDim.new(0, 6)
+
+    cBtn.MouseButton1Click:Connect(function()
+        selectedColor = cInfo.Color
+        selectedColorName = cInfo.Name
+        ColorDropBtn.Text = selectedColorName
+        ColorDropBtn.TextColor3 = selectedColor
+        ColorListFrame.Visible = false
+        MainFrame.Size = UDim2.new(0, 280, 0, 225)
+        DropArrow.Text = "v"
+
+        if serverEndpoint and #spawnedParts > 0 then
+            task.spawn(function()
+                local colorSync = {}
+                for _, p in ipairs(spawnedParts) do
+                    if p and p.Parent then
+                        table.insert(colorSync, {
+                            Part = p,
+                            Color = selectedColor,
+                            UnionColoring = true
+                        })
+                    end
+                end
+                if #colorSync > 0 then
+                    pcall(function()
+                        serverEndpoint:InvokeServer("SyncColor", colorSync)
+                    end)
+                end
+            end)
+        end
+    end)
+end
+
+ColorDropBtn.MouseButton1Click:Connect(function()
+    local isOpen = not ColorListFrame.Visible
+    ColorListFrame.Visible = isOpen
+    if isOpen then
+        MainFrame.Size = UDim2.new(0, 280, 0, 390)
+        DropArrow.Text = "^"
+    else
+        MainFrame.Size = UDim2.new(0, 280, 0, 225)
+        DropArrow.Text = "v"
+    end
+end)
+
+-- موتور ساخت سریع و فوق‌العاده پرسرعت متن با F3X
+StartBtn.MouseButton1Click:Connect(function()
+    if isBuilding then return end
+
+    serverEndpoint = getF3XEndpoint()
+    if not serverEndpoint then
+        StartBtn.BackgroundColor3 = Color3.fromRGB(210, 35, 35)
+        StartBtn.Text = "F3X NOT FOUND!"
+        task.wait(1.2)
+        StartBtn.BackgroundColor3 = Color3.fromRGB(30, 195, 85)
+        StartBtn.Text = "strat"
+        return
+    end
+
+    local rawText = TextInput.Text
+    local upperText = string.upper(rawText)
+
+    if upperText == "" then
+        StartBtn.Text = "متن خالی است!"
+        task.wait(1)
+        StartBtn.Text = "strat"
+        return
+    end
+
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    isBuilding = true
+    StartBtn.BackgroundColor3 = Color3.fromRGB(255, 165, 0)
+    StartBtn.Text = "BUILDING..."
+
+    task.spawn(function()
+        clearOldText()
+
+        local pixelSize = 0.85
+        local charSpacing = pixelSize * 6
+        local totalWidth = (#upperText * charSpacing)
+        local startOffsetX = -(totalWidth / 2) + (charSpacing / 2)
+        local baseCF = root.CFrame * CFrame.new(0, 2, -8)
+
+        local newParts = {}
+        local resizeBatch = {}
+        local colorBatch = {}
+        local collideBatch = {}
+        local anchorBatch = {}
+
+        -- ساخت به صورت کاملاً موازی و پرسرعت در دسته‌های گروهی
+        local threads = {}
+
+        for charIdx = 1, #upperText do
+            local ch = upperText:sub(charIdx, charIdx)
+            local grid = FontMap[ch]
+
+            if grid then
+                local letterX = startOffsetX + ((charIdx - 1) * charSpacing)
+
+                for row = 1, 5 do
+                    local line = grid[row]
+                    local posY = (3 - row) * pixelSize
+
+                    for col = 1, 5 do
+                        if line:sub(col, col) == "1" then
+                            local posX = letterX + ((col - 3) * pixelSize)
+                            local partCF = baseCF * CFrame.new(posX, posY, 0)
+
+                            table.insert(threads, task.spawn(function()
+                                local ok, createdPart = pcall(function()
+                                    return serverEndpoint:InvokeServer("CreatePart", "Normal", partCF, workspace)
+                                end)
+
+                                if ok and createdPart then
+                                    table.insert(newParts, createdPart)
+                                    table.insert(resizeBatch, { Part = createdPart, CFrame = partCF, Size = Vector3.new(pixelSize, pixelSize, pixelSize) })
+                                    table.insert(colorBatch, { Part = createdPart, Color = selectedColor, UnionColoring = true })
+                                    table.insert(collideBatch, { Part = createdPart, CanCollide = false })
+                                    table.insert(anchorBatch, { Part = createdPart, Anchored = true })
+                                end
+                            end))
+                        end
+                    end
+                end
+            end
+        end
+
+        -- منتظر ماندن برای ساخت تمام پارت‌ها به صورت آنی
+        for _, thread in ipairs(threads) do
+            while coroutine.status(thread) ~= "dead" do
+                task.wait()
+            end
+        end
+
+        spawnedParts = newParts
+
+        -- اعمال فوری تنظیمات (سایز، رنگ، کولیژن و انکور) به صورت دسته‌جمعی
+        if #spawnedParts > 0 then
+            pcall(function()
+                serverEndpoint:InvokeServer("SyncResize", resizeBatch)
+                serverEndpoint:InvokeServer("SyncColor", colorBatch)
+                serverEndpoint:InvokeServer("SyncCollision", collideBatch)
+                serverEndpoint:InvokeServer("SyncAnchor", anchorBatch)
+            end)
+        end
+
+        isBuilding = false
+        StartBtn.BackgroundColor3 = Color3.fromRGB(30, 195, 85)
+        StartBtn.Text = "strat"
+    end)
+end)
